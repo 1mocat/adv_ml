@@ -1,0 +1,1 @@
+./schedule-job.sh chengquanguo /local/homework_cs358800_winter_2026/chengquanguo/HW3/hw3_part1_starter.py /local/homework_cs358800_winter_2026/chengquanguo/HW3/.venv/bin/python3
