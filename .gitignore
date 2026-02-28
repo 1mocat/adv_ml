@@ -1,5 +1,8 @@
 # Large data/model files — do NOT push
-hw3_files/
+hw3_files/chengquanguo/
+hw3_files/unlearned_model/
+hw3_files/.venv/
+hw3_files/cache/
 
 # Python
 __pycache__/
