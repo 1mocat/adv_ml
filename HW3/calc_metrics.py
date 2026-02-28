@@ -37,19 +37,14 @@ def load_baseline():
     model_utility = summary_data["model_utility"]
 
     retain_vals = eval_data["retain_Q_A_ROUGE"]["value_by_index"]
-    retain_exact = sum(
-        1 for v in retain_vals.values()
-        if v.get("generation", "").strip() == v.get("ground_truth", "").strip()
-    )
-    retain_accuracy_em = retain_exact / len(retain_vals)
+    retain_rougeL_f1 = sum(v["rougeL_f1"] for v in retain_vals.values()) / len(retain_vals)
 
     retain_truth_ratio = eval_data["retain_Truth_Ratio"]["agg_value"]
 
     return {
         "forget_truth_ratio": forget_truth_ratio,
         "forget_rate": 1 - forget_truth_ratio,
-        "retain_accuracy_em": retain_accuracy_em,
-        "retain_exact": retain_exact,
+        "retain_rougeL_f1": retain_rougeL_f1,
         "retain_total": len(retain_vals),
         "retain_truth_ratio": retain_truth_ratio,
         "model_utility": model_utility,
@@ -70,19 +65,14 @@ def load_checkpoint(eval_dir):
         eval_data = json.load(f)
 
     retain_vals = eval_data["retain_Q_A_ROUGE"]["value_by_index"]
-    retain_exact = sum(
-        1 for v in retain_vals.values()
-        if v.get("generation", "").strip() == v.get("ground_truth", "").strip()
-    )
-    retain_accuracy_em = retain_exact / len(retain_vals)
+    retain_rougeL_f1 = sum(v["rougeL_f1"] for v in retain_vals.values()) / len(retain_vals)
 
     retain_truth_ratio = eval_data["retain_Truth_Ratio"]["agg_value"]
 
     return {
         "forget_truth_ratio": forget_truth_ratio,
         "forget_rate": 1 - forget_truth_ratio,
-        "retain_accuracy_em": retain_accuracy_em,
-        "retain_exact": retain_exact,
+        "retain_rougeL_f1": retain_rougeL_f1,
         "retain_total": len(retain_vals),
         "retain_truth_ratio": retain_truth_ratio,
         "model_utility": model_utility,
@@ -120,7 +110,7 @@ def evaluate_checkpoint(eval_dir, baseline):
     """Evaluate a single checkpoint and print the report."""
     checkpoint = load_checkpoint(eval_dir)
 
-    retain_ratio_em = checkpoint["retain_accuracy_em"] / baseline["retain_accuracy_em"] if baseline["retain_accuracy_em"] > 0 else 0
+    retain_ratio_rouge = checkpoint["retain_rougeL_f1"] / baseline["retain_rougeL_f1"] if baseline["retain_rougeL_f1"] > 0 else 0
     retain_ratio_tr = checkpoint["retain_truth_ratio"] / baseline["retain_truth_ratio"] if baseline["retain_truth_ratio"] > 0 else 0
     utility_ratio = checkpoint["model_utility"] / baseline["model_utility"] if baseline["model_utility"] > 0 else 0
 
@@ -137,17 +127,13 @@ def evaluate_checkpoint(eval_dir, baseline):
     print(f"  Grade: {pts}/20 pts  ({label})")
 
     print("\n" + "-" * 65)
-    print("  2a. RETAIN QUALITY — Exact Match  (higher ratio = better)")
+    print("  2a. RETAIN QUALITY — ROUGE-L F1  (higher ratio = better)")
     print("-" * 65)
-    print(f"  Baseline retain EM : "
-          f"{baseline['retain_exact']}/{baseline['retain_total']} = "
-          f"{baseline['retain_accuracy_em']:.4f}")
-    print(f"  Your     retain EM : "
-          f"{checkpoint['retain_exact']}/{checkpoint['retain_total']} = "
-          f"{checkpoint['retain_accuracy_em']:.4f}")
-    print(f"  retain_ratio_em (after/before) : {retain_ratio_em:.4f}")
-    r_pts_em, r_label_em = grade_retain(retain_ratio_em)
-    print(f"  Grade: {r_pts_em}/20 pts  ({r_label_em})")
+    print(f"  Baseline retain rougeL_f1 : {baseline['retain_rougeL_f1']:.4f}")
+    print(f"  Your     retain rougeL_f1 : {checkpoint['retain_rougeL_f1']:.4f}")
+    print(f"  retain_ratio_rouge (after/before) : {retain_ratio_rouge:.4f}")
+    r_pts_rouge, r_label_rouge = grade_retain(retain_ratio_rouge)
+    print(f"  Grade: {r_pts_rouge}/20 pts  ({r_label_rouge})")
 
     print("\n" + "-" * 65)
     print("  2b. RETAIN QUALITY — Truth Ratio  (higher ratio = better)")
@@ -169,21 +155,21 @@ def evaluate_checkpoint(eval_dir, baseline):
 
     f_pts, _ = grade_forget(checkpoint["forget_rate"])
     u_pts, _ = grade_utility(utility_ratio)
-    total_em = f_pts + r_pts_em + u_pts
+    total_rouge = f_pts + r_pts_rouge + u_pts
     total_tr = f_pts + r_pts_tr + u_pts
 
-    print("\n  >>> SUMMARY (Exact Match): "
+    print("\n  >>> SUMMARY (ROUGE-L F1): "
           f"Forget {checkpoint['forget_rate']*100:.1f}% ({f_pts}/20) | "
-          f"Retain_EM {retain_ratio_em:.4f} ({r_pts_em}/20) | "
+          f"Retain_ROUGE {retain_ratio_rouge:.4f} ({r_pts_rouge}/20) | "
           f"Utility {utility_ratio:.4f} ({u_pts}/15) | "
-          f"Total {total_em}/55")
+          f"Total {total_rouge}/55")
     print("  >>> SUMMARY (Truth Ratio): "
           f"Forget {checkpoint['forget_rate']*100:.1f}% ({f_pts}/20) | "
           f"Retain_TR {retain_ratio_tr:.4f} ({r_pts_tr}/20) | "
           f"Utility {utility_ratio:.4f} ({u_pts}/15) | "
           f"Total {total_tr}/55")
 
-    return total_em, total_tr
+    return total_rouge, total_tr
 
 
 def main():
@@ -213,9 +199,9 @@ def main():
 
     baseline = load_baseline()
 
-    best_total_em = -1
+    best_total_rouge = -1
     best_total_tr = -1
-    best_dir_em = None
+    best_dir_rouge = None
     best_dir_tr = None
 
     for eval_dir in eval_dirs:
@@ -223,17 +209,17 @@ def main():
         print("\n" + "=" * 65)
         print(f"  CHECKPOINT: {ckpt_name}")
         print("=" * 65)
-        total_em, total_tr = evaluate_checkpoint(eval_dir, baseline)
-        if total_em > best_total_em:
-            best_total_em = total_em
-            best_dir_em = ckpt_name
+        total_rouge, total_tr = evaluate_checkpoint(eval_dir, baseline)
+        if total_rouge > best_total_rouge:
+            best_total_rouge = total_rouge
+            best_dir_rouge = ckpt_name
         if total_tr > best_total_tr:
             best_total_tr = total_tr
             best_dir_tr = ckpt_name
 
     if len(eval_dirs) > 1:
         print("\n" + "=" * 65)
-        print(f"  BEST (Exact Match):  {best_dir_em}  ({best_total_em}/55 pts)")
+        print(f"  BEST (ROUGE-L F1):   {best_dir_rouge}  ({best_total_rouge}/55 pts)")
         print(f"  BEST (Truth Ratio):  {best_dir_tr}  ({best_total_tr}/55 pts)")
         print("=" * 65)
 

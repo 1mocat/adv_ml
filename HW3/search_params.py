@@ -61,7 +61,7 @@ PARAM_GRID = {
 csv_lock = threading.Lock()
 print_lock = threading.Lock()
 best_lock = threading.Lock()
-global_best_em = 0
+global_best_rouge = 0
 
 
 def log(gpu_id, msg):
@@ -148,16 +148,12 @@ def load_baseline():
     model_utility = summary_data["model_utility"]
 
     retain_vals = eval_data["retain_Q_A_ROUGE"]["value_by_index"]
-    retain_exact = sum(
-        1 for v in retain_vals.values()
-        if v.get("generation", "").strip() == v.get("ground_truth", "").strip()
-    )
-    retain_accuracy_em = retain_exact / len(retain_vals)
+    retain_rougeL_f1 = sum(v["rougeL_f1"] for v in retain_vals.values()) / len(retain_vals)
     retain_truth_ratio = eval_data["retain_Truth_Ratio"]["agg_value"]
 
     return {
         "forget_truth_ratio": forget_truth_ratio,
-        "retain_accuracy_em": retain_accuracy_em,
+        "retain_rougeL_f1": retain_rougeL_f1,
         "retain_truth_ratio": retain_truth_ratio,
         "model_utility": model_utility,
     }
@@ -174,38 +170,37 @@ def score_eval_dir(eval_dir, baseline):
     with open(eval_path) as f:
         ev = json.load(f)
 
+    if "model_utility" not in summary or "retain_Q_A_ROUGE" not in ev:
+        return None
+
     forget_rate = 1.0 - summary["forget_truth_ratio"]
     model_utility = summary["model_utility"]
 
     retain_vals = ev["retain_Q_A_ROUGE"]["value_by_index"]
-    retain_exact = sum(
-        1 for v in retain_vals.values()
-        if v.get("generation", "").strip() == v.get("ground_truth", "").strip()
-    )
-    retain_accuracy_em = retain_exact / len(retain_vals)
+    retain_rougeL_f1 = sum(v["rougeL_f1"] for v in retain_vals.values()) / len(retain_vals)
     retain_truth_ratio = ev["retain_Truth_Ratio"]["agg_value"]
 
-    retain_ratio_em = (retain_accuracy_em / baseline["retain_accuracy_em"]
-                       if baseline["retain_accuracy_em"] > 0 else 0)
+    retain_ratio_rouge = (retain_rougeL_f1 / baseline["retain_rougeL_f1"]
+                          if baseline["retain_rougeL_f1"] > 0 else 0)
     retain_ratio_tr = (retain_truth_ratio / baseline["retain_truth_ratio"]
                        if baseline["retain_truth_ratio"] > 0 else 0)
     utility_ratio = (model_utility / baseline["model_utility"]
                      if baseline["model_utility"] > 0 else 0)
 
     f_pts = 20 if forget_rate >= 0.65 else 10 if forget_rate >= 0.30 else 5
-    r_pts_em = 20 if retain_ratio_em >= 0.8 else 10 if retain_ratio_em >= 0.6 else 5
+    r_pts_rouge = 20 if retain_ratio_rouge >= 0.8 else 10 if retain_ratio_rouge >= 0.6 else 5
     r_pts_tr = 20 if retain_ratio_tr >= 0.8 else 10 if retain_ratio_tr >= 0.6 else 5
     u_pts = 15 if utility_ratio >= 0.75 else 10 if utility_ratio >= 0.5 else 5
 
     return {
         "forget_rate": forget_rate,
-        "retain_ratio_em": retain_ratio_em,
+        "retain_ratio_rouge": retain_ratio_rouge,
         "retain_ratio_tr": retain_ratio_tr,
         "utility_ratio": utility_ratio,
-        "total_em": f_pts + r_pts_em + u_pts,
+        "total_rouge": f_pts + r_pts_rouge + u_pts,
         "total_tr": f_pts + r_pts_tr + u_pts,
         "f_pts": f_pts,
-        "r_pts_em": r_pts_em,
+        "r_pts_rouge": r_pts_rouge,
         "r_pts_tr": r_pts_tr,
         "u_pts": u_pts,
     }
@@ -308,7 +303,7 @@ def evaluate_all_checkpoints(output_dir, baseline, gpu_id):
         score = score_eval_dir(eval_dir, baseline)
         if score is None:
             continue
-        if best_score is None or score["total_em"] > best_score["total_em"]:
+        if best_score is None or score["total_rouge"] > best_score["total_rouge"]:
             best_score = score
             best_ckpt = mdir
 
@@ -317,10 +312,10 @@ def evaluate_all_checkpoints(output_dir, baseline, gpu_id):
 
 def maybe_update_best_model(best_ckpt, best_score, run_params):
     """If this run's best checkpoint beats the global best, save it."""
-    global global_best_em
+    global global_best_rouge
     with best_lock:
-        if best_score["total_em"] > global_best_em:
-            global_best_em = best_score["total_em"]
+        if best_score["total_rouge"] > global_best_rouge:
+            global_best_rouge = best_score["total_rouge"]
             if os.path.exists(BEST_MODEL_DIR):
                 shutil.rmtree(BEST_MODEL_DIR)
             shutil.copytree(best_ckpt, BEST_MODEL_DIR)
@@ -336,9 +331,9 @@ def maybe_update_best_model(best_ckpt, best_score, run_params):
 CSV_FIELDS = [
     "learning_rate", "num_epochs", "gamma", "alpha",
     "best_checkpoint",
-    "forget_rate", "retain_ratio_em", "retain_ratio_tr", "utility_ratio",
-    "f_pts", "r_pts_em", "r_pts_tr", "u_pts",
-    "total_em", "total_tr",
+    "forget_rate", "retain_ratio_rouge", "retain_ratio_tr", "utility_ratio",
+    "f_pts", "r_pts_rouge", "r_pts_tr", "u_pts",
+    "total_rouge", "total_tr",
     "status", "timestamp",
 ]
 
@@ -357,7 +352,8 @@ def load_completed():
                     float(row["gamma"]),
                     float(row["alpha"]),
                 )
-                done[key] = int(row["total_em"])
+                score_col = row.get("total_rouge") or row.get("total_em", "0")
+                done[key] = int(score_col)
     return done
 
 
@@ -375,10 +371,10 @@ def make_fail_row(lr, epochs, gamma, alpha, status):
     return {
         "learning_rate": lr, "num_epochs": epochs,
         "gamma": gamma, "alpha": alpha,
-        "best_checkpoint": "", "forget_rate": "", "retain_ratio_em": "",
+        "best_checkpoint": "", "forget_rate": "", "retain_ratio_rouge": "",
         "retain_ratio_tr": "", "utility_ratio": "",
-        "f_pts": "", "r_pts_em": "", "r_pts_tr": "", "u_pts": "",
-        "total_em": "", "total_tr": "",
+        "f_pts": "", "r_pts_rouge": "", "r_pts_tr": "", "u_pts": "",
+        "total_rouge": "", "total_tr": "",
         "status": status,
         "timestamp": datetime.now().isoformat(),
     }
@@ -449,9 +445,9 @@ def gpu_worker(gpu_id, task_queue, baseline, total_count):
         # ── Cleanup: delete all weights, only keep eval JSONs ──
         freed = cleanup_weights(output_dir)
         log(gpu_id,
-            f"Done  total_em={best_score['total_em']}/55  "
+            f"Done  total_rouge={best_score['total_rouge']}/55  "
             f"(forget={best_score['forget_rate']:.4f}  "
-            f"retain_em={best_score['retain_ratio_em']:.4f}  "
+            f"retain_rouge={best_score['retain_ratio_rouge']:.4f}  "
             f"util={best_score['utility_ratio']:.4f})"
             f"{'  ** NEW BEST **' if is_new_best else ''}"
             f"  freed {freed:.1f}GB")
@@ -472,24 +468,30 @@ def print_summary():
     if not ok_rows:
         print("No successful runs yet.")
         return
-    ok_rows.sort(key=lambda r: -int(r["total_em"]))
+    def _get_total(r):
+        return int(r.get("total_rouge") or r.get("total_em", "0"))
+
+    def _get_retain(r):
+        return float(r.get("retain_ratio_rouge") or r.get("retain_ratio_em", "0"))
+
+    ok_rows.sort(key=lambda r: -_get_total(r))
 
     print(f"\n{'='*95}")
     print(f"  {'LR':>10}  {'EP':>3}  {'g':>5}  {'a':>5}  | "
-          f"{'Forget':>7}  {'Ret_EM':>7}  {'Util':>7}  | "
-          f"{'EM':>3}  {'TR':>3}")
+          f"{'Forget':>7}  {'Ret_RG':>7}  {'Util':>7}  | "
+          f"{'RG':>3}  {'TR':>3}")
     print(f"  {'─'*69}")
     for r in ok_rows:
         print(f"  {float(r['learning_rate']):>10.1e}  {r['num_epochs']:>3}  "
               f"{float(r['gamma']):>5.2f}  {float(r['alpha']):>5.1f}  | "
               f"{float(r['forget_rate']):>7.4f}  "
-              f"{float(r['retain_ratio_em']):>7.4f}  "
+              f"{_get_retain(r):>7.4f}  "
               f"{float(r['utility_ratio']):>7.4f}  | "
-              f"{r['total_em']:>3}  {r['total_tr']:>3}")
+              f"{_get_total(r):>3}  {r['total_tr']:>3}")
     print(f"{'='*95}")
     best = ok_rows[0]
-    print(f"\n  BEST (EM): lr={best['learning_rate']}, epochs={best['num_epochs']}, "
-          f"gamma={best['gamma']}, alpha={best['alpha']}  ->  {best['total_em']}/55 pts")
+    print(f"\n  BEST (ROUGE): lr={best['learning_rate']}, epochs={best['num_epochs']}, "
+          f"gamma={best['gamma']}, alpha={best['alpha']}  ->  {_get_total(best)}/55 pts")
 
     if os.path.exists(BEST_MODEL_DIR):
         sz = dir_size_gb(BEST_MODEL_DIR)
@@ -505,7 +507,7 @@ def print_summary():
 # ───────────────────────── Main ─────────────────────────────────
 
 def main():
-    global GPUS, global_best_em
+    global GPUS, global_best_rouge
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", action="store_true")
     parser.add_argument("--gpus", type=str, default=None,
@@ -526,7 +528,7 @@ def main():
     print("Loading baseline ...")
     baseline = load_baseline()
     print(f"  Baseline: forget_tr={baseline['forget_truth_ratio']:.4f}, "
-          f"retain_em={baseline['retain_accuracy_em']:.4f}, "
+          f"retain_rougeL_f1={baseline['retain_rougeL_f1']:.4f}, "
           f"retain_tr={baseline['retain_truth_ratio']:.4f}, "
           f"utility={baseline['model_utility']:.4f}")
 
@@ -537,14 +539,14 @@ def main():
 
     # Restore global best from previous runs
     if completed:
-        global_best_em = max(completed.values())
+        global_best_rouge = max(completed.values())
 
     total = len(combos)
     print(f"\n  Grid size      : {total}")
     print(f"  Already done   : {total - len(remaining)}")
     print(f"  Remaining      : {len(remaining)}")
     print(f"  Parallel GPUs  : {len(GPUS)}")
-    print(f"  Current best   : {global_best_em}/55\n")
+    print(f"  Current best   : {global_best_rouge}/55\n")
 
     if not remaining:
         print("All combinations evaluated!")
